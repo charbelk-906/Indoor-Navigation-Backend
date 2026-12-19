@@ -239,10 +239,14 @@ func beaconPlaceHandler(db *sql.DB) http.HandlerFunc {
 		// connect to the nearest corridor point (not another place point)
 		var near int64
 		var nx, ny float64
-		err = tx.QueryRowContext(ctx, `SELECT node_id, x_coordinate, y_coordinate FROM indoor_nav_locations.navigation_nodes
-			WHERE location_id = ? AND floor_id = ? AND is_active = 1 AND node_id <> ? AND node_code NOT LIKE 'PLACE\_B%'
-			ORDER BY POW(x_coordinate - ?, 2) + POW(y_coordinate - ?, 2) LIMIT 1`,
-			b.location, b.floor, node, b.x, b.y).Scan(&near, &nx, &ny)
+		// prefer points that are already part of the walking network, so the place isn't attached to a dead end
+		err = tx.QueryRowContext(ctx, `SELECT n.node_id, n.x_coordinate, n.y_coordinate FROM indoor_nav_locations.navigation_nodes n
+			WHERE n.location_id = ? AND n.floor_id = ? AND n.is_active = 1 AND n.node_id <> ? AND n.node_code NOT LIKE 'PLACE\_B%'
+			ORDER BY EXISTS (SELECT 1 FROM indoor_nav_locations.navigation_edges e
+			                 JOIN indoor_nav_locations.navigation_nodes t ON t.node_id = e.to_node_id AND t.is_active = 1
+			                 WHERE e.from_node_id = n.node_id AND e.to_node_id <> ?) DESC,
+			         POW(n.x_coordinate - ?, 2) + POW(n.y_coordinate - ?, 2) LIMIT 1`,
+			b.location, b.floor, node, node, b.x, b.y).Scan(&near, &nx, &ny)
 		if err == sql.ErrNoRows {
 			fail(http.StatusConflict, "This floor has no walking points yet, so the place can't be reached.")
 			return
